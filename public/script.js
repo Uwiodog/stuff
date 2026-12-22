@@ -72,17 +72,13 @@ const undoLastTurn = async () => {
             body: JSON.stringify({ campaignName: currentCampaign }),
         });
 
-        if (!response.ok) throw new Error('Undo failed.');
+        if (!response.ok) throw new Error(await errorText(response));
 
         // The server sends back the new, shorter history
         chatHistory = await response.json();
 
         // Rerender the entire chat log
-        storyLog.innerHTML = '';
-        chatHistory.forEach((msg, index) => {
-            const isLast = index === chatHistory.length - 1 && msg.role === 'assistant';
-            addMessageToLog(msg.role, msg.content, isLast);
-        });
+        renderChatLog();
 
     } catch (error) {
         console.error('Error undoing:', error);
@@ -99,6 +95,7 @@ const undoLastTurn = async () => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ campaignName })
         });
+        if (!response.ok) throw new Error(await errorText(response));
         chatHistory = await response.json();
 
         currentCampaignTitle.textContent = currentCampaign;
@@ -109,7 +106,7 @@ const undoLastTurn = async () => {
 
     } catch (error) {
         console.error('Could not start campaign:', error);
-        alert('Could not start campaign. Check the server console.');
+        alert(`Could not start campaign: ${error.message}`);
     }
 };
 
@@ -126,7 +123,7 @@ const undoLastTurn = async () => {
 
     // Client-side timeout for fetch request (e.g., 30 seconds)
     const controller = new AbortController();
-    const id = setTimeout(() => controller.abort(), 100000); // 100 seconds timeout
+    const id = setTimeout(() => controller.abort(), 600000); // 10 minutes
 
     try {
         const lengthSetting = lengthOptions[lengthSlider.value].toLowerCase();
@@ -146,8 +143,7 @@ const undoLastTurn = async () => {
 
         if (!response.ok) {
             // Check for specific error statuses if needed (e.g., 400, 500)
-            const errorText = await response.text(); // Get more detailed error from server
-            throw new Error(`Server error: ${response.status} - ${errorText}`);
+            throw new Error(await errorText(response));
         }
 
         const data = await response.json();
@@ -165,7 +161,7 @@ const undoLastTurn = async () => {
             addMessageToLog('system', 'The AI took too long to respond. Please try again.');
         } else {
             console.error('Error:', error);
-            addMessageToLog('system', `Failed to get a response. Error: ${error.message}. Please check the server console.`);
+            addMessageToLog('system', `Failed to get a response: ${error.message}`);
         }
     } finally {
         sendButton.disabled = false;
@@ -176,37 +172,46 @@ const undoLastTurn = async () => {
     }
 };
 
-// Modify addMessageToLog to allow for a 'loading' class
+// Show one message. textContent (not innerHTML) so text from the model or an
+// injected document can't run as code in this page.
 function addMessageToLog(role, message, isLastMessage = false, extraClass = '') {
     const messageElement = document.createElement('div');
     const roleMap = { 'user': 'You', 'narrative': 'You', 'assistant': 'AI', 'system': 'System' };
     const sender = roleMap[role] || 'System';
 
     messageElement.className = (role === 'user' || role === 'narrative') ? 'user-message' : `${role}-message`;
-    if (extraClass) {
-        messageElement.classList.add(extraClass);
-    }
+    if (extraClass) messageElement.classList.add(extraClass);
 
-    let messageHTML = `<strong>${sender}:</strong> ${message.replace(/\n/g, '<br>')}`;
+    const label = document.createElement('strong');
+    label.textContent = `${sender}: `;
+    const body = document.createElement('span');
+    body.style.whiteSpace = 'pre-wrap';
+    body.textContent = message;
+    messageElement.append(label, body);
 
     if (role === 'assistant' && isLastMessage) {
-        messageHTML += ` <button class="retry-btn" title="Retry"><i class="fas fa-redo"></i></button>`;
+        const retryBtn = document.createElement('button');
+        retryBtn.className = 'retry-btn';
+        retryBtn.title = 'Retry';
+        retryBtn.innerHTML = '<i class="fas fa-redo"></i>';
+        messageElement.append(' ', retryBtn);
     }
 
-    messageElement.innerHTML = messageHTML;
     storyLog.appendChild(messageElement);
     storyLog.scrollTop = storyLog.scrollHeight;
-
-    // Return the element so it can be referenced for removal/update
     return messageElement;
+}
+
+// The server's error message, if it sent one.
+async function errorText(response) {
+    try { return (await response.json()).error || response.statusText; } catch { return response.statusText; }
 }
 
 const retryLastMessage = async () => {
     if (!currentCampaign || chatHistory.length < 2) return;
 
-    // We only need to send the history up to the point of the retry
-    const historyForRetry = chatHistory.slice(0, -2);
     sendButton.disabled = true;
+    const loadingMessageElement = addMessageToLog('system', 'AI is rewriting its last reply...', false, 'loading');
 
     try {
         const lengthSetting = lengthOptions[lengthSlider.value].toLowerCase();
@@ -214,12 +219,11 @@ const retryLastMessage = async () => {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                chatHistory: historyForRetry,
                 campaignName: currentCampaign,
                 responseLength: lengthSetting
             }),
         });
-        if (!response.ok) throw new Error('Retry failed.');
+        if (!response.ok) throw new Error(await errorText(response));
 
         const data = await response.json();
 
@@ -230,37 +234,18 @@ const retryLastMessage = async () => {
 
     } catch (error) {
         console.error('Error retrying:', error);
-        addMessageToLog('system', 'Error retrying. Please check console.');
+        addMessageToLog('system', `Retry failed: ${error.message}`);
     } finally {
         sendButton.disabled = false;
+        if (loadingMessageElement.parentNode) loadingMessageElement.remove();
     }
 };
 
 
- function addMessageToLog(role, message, isLastMessage = false) {
-    const messageElement = document.createElement('div');
-    // Treat 'narrative' role the same as 'user' for display purposes
-    const roleMap = { 'user': 'You', 'narrative': 'You', 'assistant': 'AI', 'system': 'System' };
-    const sender = roleMap[role] || 'System';
-
-    // Use 'user-message' class for both 'user' and 'narrative'
-    messageElement.className = (role === 'user' || role === 'narrative') ? 'user-message' : `${role}-message`;
-
-    let messageHTML = `<strong>${sender}:</strong> ${message.replace(/\n/g, '<br>')}`;
-
-    if (role === 'assistant' && isLastMessage) {
-        messageHTML += ` <button class="retry-btn" title="Retry"><i class="fas fa-redo"></i></button>`;
-    }
-
-    // --- THESE LINES WERE MISSING ---
-    messageElement.innerHTML = messageHTML;
-    storyLog.appendChild(messageElement);
-    storyLog.scrollTop = storyLog.scrollHeight;
-}
-
 function renderChatLog() {
     storyLog.innerHTML = '';
     chatHistory.forEach((msg, index) => {
+        if (msg.role === 'system') return;
         const isLast = index === chatHistory.length - 1 && msg.role === 'assistant';
         addMessageToLog(msg.role, msg.content, isLast);
     });
@@ -274,7 +259,7 @@ const downloadStory = () => {
         alert('No active campaign to download.');
         return;
     }
-    window.location.href = `/api/download-story?campaignName=${currentCampaign}`;
+    window.location.href = `/api/download-story?campaignName=${encodeURIComponent(currentCampaign)}`;
 };
 
     // --- Event Listeners ---
@@ -330,8 +315,8 @@ injectorSaveBtn.addEventListener('click', async () => {
         return;
     }
 
-    if (file.size > 10 * 1024 * 1024) { // 5MB check
-        alert('File is too large. Please select a file smaller than 5MB.');
+    if (file.size > 10 * 1024 * 1024) {
+        alert('File is too large. Please select a file smaller than 10 MB.');
         return;
     }
 
@@ -351,11 +336,10 @@ injectorSaveBtn.addEventListener('click', async () => {
         });
 
         if (!response.ok) {
-            const errorData = await response.json();
-            throw new Error(errorData.error || 'Failed to inject document.');
+            throw new Error(await errorText(response));
         }
 
-        alert('Document injected successfully!');
+        alert((await response.json()).message || 'Document injected successfully!');
         injectorTitle.value = '';
         fileInput.value = ''; // Clear the file input
         injectorModal.classList.add('hidden');
